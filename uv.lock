@@ -1360,7 +1360,7 @@ wheels = [
 [[package]]
 name = "openfisca-data-manager"
 version = "7.0.0"
-source = { git = "https://github.com/openfisca/openfisca-data-manager.git?branch=main#d9019f347ba1465be070fec2787c22d4d6f00edb" }
+source = { git = "https://github.com/openfisca/openfisca-data-manager.git?branch=main#d2472b271161039c7e30af76e6fd1c6909e3f216" }
 dependencies = [
     { name = "chardet" },
     { name = "configparser" },

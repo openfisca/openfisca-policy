@@ -1274,6 +1274,37 @@ def _init_simulation(
     return simulation
 
 
+def _categorical_to_enum_indices(series: pd.Series, variable: Any, entity: str, period: Period) -> pd.Series:
+    """Convert a categorical column to enum indices, by category name when the categories are enum items.
+
+    Categories that are all enum item names are matched by name, whatever their order. Categories that are all
+    valid integer indices are taken as indices. Otherwise the category codes are used, as before, and the rows whose
+    code does not match are reported as ``categorical_mismatch``.
+    """
+    names = list(variable.possible_values._member_names_)
+    categories = list(series.cat.categories)
+    codes = series.cat.codes.to_numpy()
+    if all(isinstance(c, str) and c in names for c in categories):
+        indices = np.array([names.index(c) for c in categories], dtype=np.int64)
+    elif all(isinstance(c, (int, np.integer)) and not isinstance(c, bool) and 0 <= c < len(names) for c in categories):
+        indices = np.array(categories, dtype=np.int64)
+    else:
+        _record_categorical_mismatch(series, variable, entity, period)
+        return series.cat.codes
+    if (indices != np.arange(len(categories))).any():
+        count = int(np.count_nonzero(indices[codes] != codes))
+        if count:
+            record(
+                "categorical_by_name",
+                variable.name,
+                entity=entity,
+                period=period,
+                count=count,
+                detail="categories: " + ", ".join(map(str, categories[:8])),
+            )
+    return pd.Series(indices[codes], index=series.index)
+
+
 def _record_categorical_mismatch(series: pd.Series, variable: Any, entity: str, period: Period) -> None:
     """Record the rows whose category code is not the index of the enum item the category names."""
     names = list(variable.possible_values._member_names_)
@@ -1372,8 +1403,7 @@ def init_variable_in_entity(
             series = series.fillna(variable.default_value._name_)
         possible_values = variable.possible_values
         if isinstance(series.dtype, pd.CategoricalDtype):
-            _record_categorical_mismatch(series, variable, entity, period)
-            series = series.cat.codes
+            series = _categorical_to_enum_indices(series, variable, entity, period)
         else:
             msg = f"There are errors with {variable_name}"
             assert series.isin(list(possible_values._member_names_)).all(), msg

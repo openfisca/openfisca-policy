@@ -1,6 +1,6 @@
 [project]
 name = "OpenFisca-Policy"
-version = "7.1.0"
+version = "7.1.1"
 description = "Policy-oriented survey simulation helpers for OpenFisca"
 readme = "README.md"
 keywords = ["microsimulation", "tax", "benefit", "policy", "openfisca"]

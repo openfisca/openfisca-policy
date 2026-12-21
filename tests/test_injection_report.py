@@ -55,7 +55,7 @@ def test_by_entity_report():
     assert ("computed_injected", "age") in kinds
     assert ("nan_to_default", "salary") in kinds
     assert ("lossy_cast", "age") in kinds
-    assert ("categorical_mismatch", "housing_occupancy_status") in kinds
+    assert ("categorical_by_name", "housing_occupancy_status") in kinds
     # Structure columns are not reported
     assert not {c for k, c in kinds if k == "unknown_column"} & {"household_id", "household_role", "person_id"}
 
@@ -68,14 +68,37 @@ def test_by_entity_report():
     assert injected.detail == "not in used_as_input_variables"
 
 
-def test_categorical_mismatch_is_real():
-    """The reported mismatch is a real mis-assignment: codes 0, 1 are owner, tenant in the enum."""
+def test_categorical_out_of_enum_order_is_converted_by_name():
+    """Categories tenant, owner (codes 0, 1) used to become owner, tenant: they are now matched by name."""
     simulation = Simulation.init_simulation(tax_benefit_system, MONTH, _data(_frames()))
     status = simulation.calculate("housing_occupancy_status", MONTH)
-    assert list(status.decode_to_str()) == ["owner", "tenant"]  # the data said tenant, owner
-    (event,) = simulation.injection_report.by_kind("categorical_mismatch")
+    assert list(status.decode_to_str()) == ["tenant", "owner"]
+    report = simulation.injection_report
+    assert not report.by_kind("categorical_mismatch")
+    (event,) = report.by_kind("categorical_by_name")
     assert event.count == 2
-    assert "'tenant' -> owner" in event.detail
+    assert event.severity == "info"
+
+
+def test_categorical_integer_categories_are_indices():
+    frames = _frames()
+    frames["household"]["housing_occupancy_status"] = pd.Categorical([3, 1], categories=[1, 3])
+    simulation = Simulation.init_simulation(tax_benefit_system, MONTH, _data(frames))
+    status = simulation.calculate("housing_occupancy_status", MONTH)
+    assert list(status.decode_to_str()) == ["homeless", "tenant"]
+    assert not simulation.injection_report.by_kind("categorical_mismatch")
+
+
+def test_categorical_unknown_categories_are_reported():
+    """Categories that are not enum items keep the legacy conversion through codes, reported as an error."""
+    frames = _frames()
+    frames["household"]["housing_occupancy_status"] = pd.Categorical(
+        ["squatter", "owner"], categories=["squatter", "owner"]
+    )
+    simulation = Simulation.init_simulation(tax_benefit_system, MONTH, _data(frames))
+    (event,) = simulation.injection_report.by_kind("categorical_mismatch")
+    assert event.severity == "error"
+    assert "'owner' -> tenant" in event.detail
 
 
 def test_categorical_in_enum_order_is_not_reported():
@@ -119,7 +142,7 @@ def test_monolithic_report():
 def test_inspect_injection_is_the_dry_run():
     report = inspect_injection(tax_benefit_system, _data(_frames()), MONTH)
     assert isinstance(report, InjectionReport)
-    assert report.summary()["categorical_mismatch"] == 1
+    assert report.summary()["categorical_by_name"] == 1
     frame = report.to_frame()
     assert list(frame.columns) == ["severity", "kind", "column", "entity", "period", "count", "detail"]
     assert set(frame["severity"]) <= {"error", "warning", "info"}

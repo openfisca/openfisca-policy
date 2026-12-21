@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.2.0
+
+* Lineage join (`openfisca_policy.lineage`): `join(lineage, tax_benefit_system, model=None, injected=None)` maps the
+  columns of a column lineage (`openfisca_data_manager.lineage`, read by attributes, so no version of Data-Manager is
+  required) to the variables they feed, and reports `unknown_target`, `target_other_entity` (table of another entity
+  than the variable), `target_computed` (the column overrides a formula), `injected_without_lineage` and
+  `declared_not_injected`. `table_entity` maps a table name to an entity key.
+
 ## 7.1.1
 
 * Fix: a categorical column whose categories are not in the order of the enum was silently mis-assigned

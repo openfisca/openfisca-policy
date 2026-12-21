@@ -11,6 +11,8 @@ from openfisca_core.simulations.simulation_builder import SimulationBuilder
 from openfisca_core.types import TaxBenefitSystem
 from openfisca_data_manager.exceptions import SurveyManagerError
 
+from openfisca_policy.injection_report import record
+
 SimulationBuilder.id_variable_by_entity_key = None
 SimulationBuilder.role_variable_by_entity_key = None
 SimulationBuilder.used_as_input_variables = None
@@ -26,17 +28,23 @@ log = logging.getLogger(__name__)
 def diagnose_variable_mismatch(
     used_as_input_variables: Optional[list[str]],
     input_data_frame: pd.DataFrame,
+    entity: Optional[str] = None,
+    period: Any = None,
 ) -> None:
     """Diagnose variables mismatch.
 
     Args:
       used_as_input_variables(lsit): List of variable to test presence
       input_data_frame: DataFrame in which to test variables presence
+      entity: Key of the entity of the data frame, for the injection report
+      period: Period of the data frame, for the injection report
 
     """
     variables_mismatch = (
         set(used_as_input_variables).difference(set(input_data_frame.columns)) if used_as_input_variables else None
     )
+    for variable in sorted(variables_mismatch or ()):
+        record("missing_input", variable, entity=entity, period=period)
     if variables_mismatch:
         log.info(
             "The following variables used as input variables are not present in the input data frame: "
@@ -45,6 +53,22 @@ def diagnose_variable_mismatch(
     if variables_mismatch:
         log.debug(f"The following variables are used as input variables: \n {sorted(used_as_input_variables)}")
         log.debug(f"The input_data_frame contains the following variables: \n {sorted(input_data_frame.columns)}")
+
+
+def structure_columns(
+    tax_benefit_system: TaxBenefitSystem,
+    id_variable_by_entity_key: Optional[dict[str, str]] = None,
+    role_variable_by_entity_key: Optional[dict[str, str]] = None,
+) -> set[str]:
+    """Id and role columns of the entities: they describe the structure, they are not variables."""
+    names = set()
+    for entity in tax_benefit_system.entities:
+        names.add(f"{entity.key}_id")
+        if not entity.is_person:
+            names |= {f"{entity.key}_{suffix}" for suffix in ("role", "role_index", "legacy_role")}
+    names |= set((id_variable_by_entity_key or {}).values())
+    names |= set((role_variable_by_entity_key or {}).values())
+    return names
 
 
 # SimulationBuilder monkey-patched methods
@@ -101,11 +125,16 @@ def filter_input_variables(
     builder: SimulationBuilder,
     input_data_frame: pd.DataFrame,
     tax_benefit_system: TaxBenefitSystem,
+    period: Any = None,
+    record_events: bool = False,
 ) -> pd.DataFrame:
     """Filter the input data frame from variables that won't be used or are set to be computed.
 
     Args:
         input_data_frame: Input dataframe (Default value = None)
+        period: Period of the data frame, for the injection report
+        record_events: Record the dropped and kept columns in the injection report (only where the filtered frame is
+            the one injected)
 
     Returns:
         pd.DataFrame: filtered dataframe
@@ -132,6 +161,11 @@ def filter_input_variables(
 
     input_data_frame = input_data_frame.drop(unknown_columns, axis=1)
 
+    if record_events:
+        structure = structure_columns(tax_benefit_system, id_variable_by_entity_key, role_variable_by_entity_key)
+        for column_name in unknown_columns:
+            if column_name not in structure:
+                record("unknown_column", column_name, period=period)
     if unknown_columns:
         log.debug(f"The following unknown columns {sorted(unknown_columns)}, are dropped from input table")
 
@@ -145,9 +179,13 @@ def filter_input_variables(
         if variable.formulas:
             if column_name in used_as_input_variables:
                 used_columns.append(column_name)
+                if record_events:
+                    record("computed_injected", column_name, period=period, detail="listed in used_as_input_variables")
                 continue
 
             dropped_columns.append(column_name)
+            if record_events:
+                record("computed_dropped", column_name, period=period)
 
     input_data_frame = input_data_frame.drop(dropped_columns, axis=1)
 
@@ -258,7 +296,7 @@ def init_simulation_with_data_frame(
     tax_benefit_system = builder.tax_benefit_system
     assert tax_benefit_system is not None
 
-    diagnose_variable_mismatch(used_as_input_variables, input_data_frame)
+    diagnose_variable_mismatch(used_as_input_variables, input_data_frame, period=period)
 
     id_variables = [id_variable_by_entity_key[_entity.key] for _entity in tax_benefit_system.group_entities]
     role_variables = [role_variable_by_entity_key[_entity.key] for _entity in tax_benefit_system.group_entities]
@@ -266,7 +304,9 @@ def init_simulation_with_data_frame(
     for id_variable in id_variables + role_variables:
         assert id_variable in input_data_frame.columns, f"Variable {id_variable} is not present in input dataframe"
 
-    input_data_frame = builder.filter_input_variables(input_data_frame, tax_benefit_system)
+    input_data_frame = builder.filter_input_variables(
+        input_data_frame, tax_benefit_system, period=period, record_events=True
+    )
 
     index_by_entity_key = {}
 

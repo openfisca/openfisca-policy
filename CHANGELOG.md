@@ -1,5 +1,18 @@
 # Changelog
 
+## 7.1.0
+
+* Injection report: `Simulation.init_simulation` (and therefore every survey scenario) records what the injection does
+  to the input data in `simulation.injection_report` (`openfisca_policy.injection_report.InjectionReport`): unknown
+  columns dropped, calculated variables dropped or overriding their formula, variables in the table of another
+  entity, `used_as_input_variables` absent from the data, missing values replaced by the default value, categorical
+  columns whose category codes do not match the enum indices, values changed by the cast to an integer or boolean
+  dtype, monthly values of a yearly variable summed. These decisions were logged at debug level only.
+  `inspect_injection(tax_benefit_system, data, period)` is the dry run (injects, computes nothing, returns the report).
+  The injection itself is unchanged.
+* Found with it: a categorical column whose categories are not in the order of the enum is silently mis-assigned
+  (`series.cat.codes` is used as the enum index); it is now reported as `categorical_mismatch` (error), not fixed.
+
 ## 7.0.0 (unreleased)
 
 First release of OpenFisca-Policy, split from OpenFisca-Survey-Manager 6.7.1

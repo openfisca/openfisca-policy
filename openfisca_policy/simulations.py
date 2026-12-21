@@ -19,10 +19,12 @@ from openfisca_core.types import CoreEntity as Entity
 from openfisca_data_manager.core.dataset import SurveyCollection, load_table
 from openfisca_data_manager.exceptions import SurveyManagerError
 
+from openfisca_policy.injection_report import record, recording
 from openfisca_policy.legislation_asof import do_nothing
 from openfisca_policy.simulation_builder import (
     SimulationBuilder,
     diagnose_variable_mismatch,
+    structure_columns,
 )
 from openfisca_policy.statshelpers import mark_weighted_percentiles
 
@@ -877,12 +879,17 @@ def init_entity_data(
     used_as_input_variables = used_as_input_variables_by_entity[entity.key]
     input_data_frame = filtered_input_data_frame
     # input_data_frame = self.filter_input_variables(input_data_frame = input_data_frame)
-    diagnose_variable_mismatch(used_as_input_variables, input_data_frame)
+    diagnose_variable_mismatch(used_as_input_variables, input_data_frame, entity=entity.key, period=period)
+    structure = structure_columns(
+        simulation.tax_benefit_system, getattr(simulation, "id_variable_by_entity_key", None)
+    )
 
     for column_name, column_serie in input_data_frame.items():
         variable_instance = simulation.tax_benefit_system.variables.get(column_name)
         if variable_instance is None:
             log.debug(f"Ignoring {column_name} in input data")
+            if column_name not in structure:
+                record("unknown_column", column_name, entity=entity.key, period=period)
             continue
 
         if variable_instance.entity.key != entity.key:
@@ -890,7 +897,23 @@ def init_entity_data(
                 f"Ignoring variable {column_name} which is not part of entity {entity.key} "
                 f"but {variable_instance.entity.key}"
             )
+            record(
+                "other_entity",
+                column_name,
+                entity=entity.key,
+                period=period,
+                detail=f"variable of entity {variable_instance.entity.key}",
+            )
             continue
+        if variable_instance.formulas:
+            listed = column_name in (used_as_input_variables or ())
+            record(
+                "computed_injected",
+                column_name,
+                entity=entity.key,
+                period=period,
+                detail="listed in used_as_input_variables" if listed else "not in used_as_input_variables",
+            )
         init_variable_in_entity(simulation, entity.key, column_name, column_serie, period)
 
 
@@ -1108,6 +1131,18 @@ def init_simulation(
     period: Union[str, int, Period],
     data: dict[str, Any],
 ) -> Simulation:
+    """Initialize a simulation from input data; ``simulation.injection_report`` tells what the injection did."""
+    with recording() as report:
+        simulation = _init_simulation(tax_benefit_system, period, data)
+    simulation.injection_report = report
+    return simulation
+
+
+def _init_simulation(
+    tax_benefit_system: TaxBenefitSystem,
+    period: Union[str, int, Period],
+    data: dict[str, Any],
+) -> Simulation:
     builder = SimulationBuilder()
     builder.create_entities(tax_benefit_system)
 
@@ -1239,6 +1274,45 @@ def init_simulation(
     return simulation
 
 
+def _record_categorical_mismatch(series: pd.Series, variable: Any, entity: str, period: Period) -> None:
+    """Record the rows whose category code is not the index of the enum item the category names."""
+    names = list(variable.possible_values._member_names_)
+    wrong = []
+    for code, category in enumerate(series.cat.categories):
+        expected = names.index(category) if category in names else category
+        if expected != code:
+            target = names[code] if 0 <= code < len(names) else "no item"
+            wrong.append((category, target))
+    if not wrong:
+        return
+    count = int(series.isin([category for category, _ in wrong]).sum())
+    detail = ", ".join(f"{category!r} -> {target}" for category, target in wrong[:8])
+    record("categorical_mismatch", variable.name, entity=entity, period=period, count=count, detail=detail)
+
+
+def _record_lossy_cast(series: pd.Series, variable: Any, entity: str, period: Period) -> None:
+    """Record values changed by the cast to an integer or boolean variable (fractions truncated, non 0/1 values)."""
+    values = series.values
+    target = np.dtype(variable.dtype)
+    if isinstance(series.dtype, pd.CategoricalDtype) or values.dtype == target:
+        return
+    if values.dtype.kind not in "biuf" or target.kind not in "biu":
+        return
+    with np.errstate(invalid="ignore"):
+        changed = values.astype(target).astype("float64") != values.astype("float64")
+    count = int(np.count_nonzero(changed))
+    if count:
+        examples = ", ".join(str(v) for v in pd.unique(values[changed])[:5])
+        record(
+            "lossy_cast",
+            variable.name,
+            entity=entity,
+            period=period,
+            count=count,
+            detail=f"{values.dtype} -> {target}, e.g. {examples}",
+        )
+
+
 def init_variable_in_entity(
     simulation: Simulation,
     entity: str,
@@ -1251,6 +1325,14 @@ def init_variable_in_entity(
     # np.issubdtype cannot handles categorical variables
     if (not isinstance(series.dtype, pd.CategoricalDtype)) and pd.api.types.is_float_dtype(series.values.dtype):
         if series.isnull().any():
+            record(
+                "nan_to_default",
+                variable_name,
+                entity=entity,
+                period=period,
+                count=series.isnull().sum(),
+                detail=f"default value {variable.default_value}",
+            )
             log.debug(
                 f"There are {series.isnull().sum()} NaN values for "
                 f"{series.notnull().sum()} non NaN values in variable {variable_name}"
@@ -1271,6 +1353,14 @@ def init_variable_in_entity(
 
     if enum_variable_imputed_as_enum:
         if series.isnull().any():
+            record(
+                "nan_to_default",
+                variable_name,
+                entity=entity,
+                period=period,
+                count=series.isnull().sum(),
+                detail=f"default value {variable.default_value._name_}",
+            )
             log.debug(
                 f"There are {series.isnull().sum()} NaN values "
                 f"({series.isnull().mean() * 100}% of the array) in variable {variable_name}"
@@ -1282,6 +1372,7 @@ def init_variable_in_entity(
             series = series.fillna(variable.default_value._name_)
         possible_values = variable.possible_values
         if isinstance(series.dtype, pd.CategoricalDtype):
+            _record_categorical_mismatch(series, variable, entity, period)
             series = series.cat.codes
         else:
             msg = f"There are errors with {variable_name}"
@@ -1291,6 +1382,8 @@ def init_variable_in_entity(
     if series.values.dtype != variable.dtype:
         log.debug(f"Converting {variable_name} from dtype {series.values.dtype} to {variable.dtype}")
 
+    if variable.value_type != Enum:
+        _record_lossy_cast(series, variable, entity, period)
     array = series.values.astype(variable.dtype)
     np_array = np.array(array, dtype=variable.dtype)
 
@@ -1302,6 +1395,7 @@ def init_variable_in_entity(
     if variable.definition_period == YEAR and period.unit == MONTH:
         # Some variables defined for a year are present in month/quarter dataframes
         # Cleaning the dataframe would probably be better in the long run
+        record("months_summed", variable_name, entity=entity, period=period.this_year)
         log.warning(
             f"Trying to set a monthly value for variable {variable_name}, which is defined on a year. "
             "The  montly values you provided will be summed."

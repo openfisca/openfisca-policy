@@ -1377,7 +1377,7 @@ dependencies = [
 
 [[package]]
 name = "openfisca-policy"
-version = "7.0.0"
+version = "7.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "humanize", version = "4.13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },

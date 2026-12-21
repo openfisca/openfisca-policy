@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.1.1
+
+* Fix: a categorical column whose categories are not in the order of the enum was silently mis-assigned
+  (`series.cat.codes` used as the enum index). Categories that are all enum item names are now matched by name,
+  and categories that are all valid integer indices are taken as indices; the conversion is reported as
+  `categorical_by_name` (info) when the order differed. Other categories keep the conversion through codes and are
+  reported as `categorical_mismatch` (error).
+
 ## 7.1.0
 
 * Injection report: `Simulation.init_simulation` (and therefore every survey scenario) records what the injection does

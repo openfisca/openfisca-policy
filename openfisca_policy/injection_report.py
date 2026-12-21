@@ -40,8 +40,12 @@ KINDS: dict[str, tuple[str, str]] = {
     "nan_to_default": (WARNING, "Missing values replaced by the default value of the variable."),
     "categorical_mismatch": (
         ERROR,
-        "Categorical column converted through its category codes, which do not match the enum indices: "
-        "values are assigned to the wrong items.",
+        "Categorical column whose categories are neither enum item names nor enum indices: converted through its "
+        "category codes, which do not match the enum indices, so values may be assigned to the wrong items.",
+    ),
+    "categorical_by_name": (
+        INFO,
+        "Categorical column whose category order differs from the enum: converted by category name.",
     ),
     "lossy_cast": (WARNING, "Conversion to the dtype of the variable changes values."),
     "months_summed": (WARNING, "Monthly values of a yearly variable summed into the year."),
